@@ -22,6 +22,7 @@ Claude Code のスキルとして動作する、AIエージェント対話履歴
 | Windsurf (Cascade) | テキスト（自動要約メモリ） |
 | Google Antigravity | テキスト（ログファイル） |
 | OpenAI Codex（CLI） | JSONL（rollout セッションファイル） |
+| Cursor | SQLite（state.vscdb） |
 | OpenCode | SQLite（`opencode.db` / `opencode-<channel>.db`） |
 
 ## 使い方

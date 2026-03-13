@@ -660,6 +660,102 @@ def collect_codex(cutoff_ms: int | None, project_filter: str | None) -> dict:
     return result
 
 
+def collect_cursor(cutoff_ms: int | None, project_filter: str | None) -> dict:
+    """Cursor の state.vscdb からプロンプトを収集"""
+    result = {"tool": "Cursor", "status": "未検出", "messages": [], "period": ""}
+
+    appdata = get_appdata_path()
+    workspace_storage = appdata / "Cursor" / "User" / "workspaceStorage"
+    if not workspace_storage.exists():
+        return result
+
+    all_prompts = []
+    seen_uuids = set()
+
+    for ws_dir in workspace_storage.iterdir():
+        if not ws_dir.is_dir():
+            continue
+
+        vscdb_path = ws_dir / "state.vscdb"
+        if not vscdb_path.exists():
+            continue
+
+        # workspace.json からプロジェクト名を取得
+        project_name = ws_dir.name[:12]
+        workspace_json = ws_dir / "workspace.json"
+        if workspace_json.exists():
+            try:
+                ws_data = json.loads(workspace_json.read_text(encoding="utf-8"))
+                folder = ws_data.get("folder", "")
+                if folder:
+                    # "file:///path/to/project" → "/path/to/project"
+                    folder = folder.replace("file://", "")
+                    project_name = Path(folder).name
+            except (json.JSONDecodeError, OSError):
+                pass
+
+        # プロジェクトフィルタ
+        if project_filter and project_filter.lower() not in project_name.lower():
+            continue
+
+        try:
+            conn = sqlite3.connect(str(vscdb_path))
+            cursor = conn.cursor()
+
+            # aiService.generations にタイムスタンプ付きプロンプトがある
+            cursor.execute(
+                "SELECT value FROM ItemTable WHERE key = 'aiService.generations'"
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                try:
+                    data = json.loads(row[0])
+                    if isinstance(data, list):
+                        for item in data:
+                            if not isinstance(item, dict):
+                                continue
+
+                            gen_uuid = item.get("generationUUID", "")
+                            if gen_uuid in seen_uuids:
+                                continue
+                            seen_uuids.add(gen_uuid)
+
+                            # apply タイプはユーザープロンプトではないのでスキップ
+                            gen_type = item.get("type", "")
+                            if gen_type in ("apply", "bugbot"):
+                                continue
+
+                            text = sanitize_text(item.get("textDescription", "").strip())
+                            if not text:
+                                continue
+
+                            ts_ms = item.get("unixMs", 0)
+                            if cutoff_ms and ts_ms and ts_ms < cutoff_ms:
+                                continue
+
+                            all_prompts.append({
+                                "text": text[:500],
+                                "timestamp": ts_to_iso(ts_ms) if ts_ms else "unknown",
+                                "timestamp_ms": ts_ms or 0,
+                                "project": project_name,
+                            })
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+
+            conn.close()
+        except sqlite3.Error:
+            continue
+
+    if all_prompts:
+        result["status"] = "検出"
+        result["messages"] = all_prompts
+        timestamps = [m["timestamp"] for m in all_prompts if m["timestamp"] != "unknown"]
+        if timestamps:
+            result["period"] = f"{min(timestamps)} 〜 {max(timestamps)}"
+
+    return result
+
+
 def collect_opencode(cutoff_ms: int | None, project_filter: str | None) -> dict:
     """OpenCode の SQLite DB からユーザープロンプトを収集"""
     result = {"tool": "OpenCode", "status": "未検出", "messages": [], "period": ""}
@@ -828,6 +924,7 @@ def main():
         collect_windsurf(cutoff_ms),
         collect_antigravity(cutoff_ms),
         collect_codex(cutoff_ms, args.project),
+        collect_cursor(cutoff_ms, args.project),
         collect_opencode(cutoff_ms, args.project),
     ]
 

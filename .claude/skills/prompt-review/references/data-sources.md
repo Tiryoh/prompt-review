@@ -209,7 +209,57 @@ Cline と同じ手順。
 
 ---
 
-## 7. OpenAI Codex（CLI）
+## 7. Cursor
+
+### 保存場所
+| OS | パス |
+|----|------|
+| Windows | `%APPDATA%\Cursor\User\workspaceStorage\*\state.vscdb` |
+| macOS | `~/Library/Application Support/Cursor/User/workspaceStorage/*/state.vscdb` |
+| Linux | `~/.config/Cursor/User/workspaceStorage/*/state.vscdb` |
+
+### ファイル形式
+SQLite データベース（`state.vscdb`）。VS Code と同じ `ItemTable` 構造。
+
+### データ構造
+各ワークスペースディレクトリに `state.vscdb` と `workspace.json` が存在する。
+
+**workspace.json（プロジェクト情報）**
+```json
+{"folder": "file:///home/user/projects/my-project"}
+```
+
+**aiService.generations（タイムスタンプ付きプロンプト履歴）**
+```json
+[
+  {"unixMs": 1752218544684, "generationUUID": "dd87ce61-...", "type": "composer", "textDescription": "ユーザーの入力テキスト"},
+  {"unixMs": 1752218600000, "generationUUID": "e8149b9e-...", "type": "cmdk", "textDescription": "別のプロンプト"}
+]
+```
+
+**type の種類**:
+- `composer` — Composer（エージェント/チャット）でのプロンプト
+- `cmdk` — Cmd+K（インライン編集）でのプロンプト
+- `chat` — チャットパネルでのプロンプト
+- `apply` — Apply操作（ユーザープロンプトではない → スキップ）
+- `bugbot` — Bug検出（ユーザープロンプトではない → スキップ）
+
+### 抽出方法
+1. `~/.config/Cursor/User/workspaceStorage/` 配下の各ディレクトリを走査
+2. `workspace.json` の `folder` フィールドからプロジェクト名を取得
+3. `state.vscdb` の `ItemTable` から `aiService.generations` キーのJSONを読み込み
+4. `type` が `apply` / `bugbot` 以外のエントリを抽出
+5. `textDescription` をプロンプトテキスト、`unixMs` をタイムスタンプとして使用
+6. `generationUUID` で重複排除
+
+### 注意事項
+- `aiService.prompts` キーにも同じプロンプトが保存されるが、タイムスタンプがないため `generations` を使用
+- Cursor は VS Code のフォークだが、ワークスペースストレージは `Code/` ではなく `Cursor/` に保存される
+- 全ワークスペースの DB をスキャンする
+
+---
+
+## 8. OpenAI Codex（CLI）
 
 ### 保存場所
 | OS | パス |
@@ -259,7 +309,7 @@ Cline と同じ手順。
 
 ---
 
-## 8. OpenCode
+## 9. OpenCode
 
 ### 保存場所
 | OS | パス |
