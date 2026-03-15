@@ -95,36 +95,89 @@ sqlite3 "<path>/state.vscdb" "SELECT value FROM ItemTable WHERE key = 'chat.Chat
 
 ## 3. Cursor
 
-### 保存場所
+### 保存場所（2つのデータソース）
+
+**ソース1: テキストトランスクリプト（新形式）**
+| OS | パス |
+|----|------|
+| Windows | `%USERPROFILE%\.cursor\projects\*\agent-transcripts\*.txt` |
+| macOS | `~/.cursor/projects/*/agent-transcripts/*.txt` |
+| Linux | `~/.cursor/projects/*/agent-transcripts/*.txt` |
+
+**ソース2: SQLite（旧形式、VS Code系ワークスペース）**
 | OS | パス |
 |----|------|
 | Windows | `%APPDATA%\Cursor\User\workspaceStorage\*\state.vscdb` |
 | macOS | `~/Library/Application Support/Cursor/User/workspaceStorage/*/state.vscdb` |
 | Linux | `~/.config/Cursor/User/workspaceStorage/*/state.vscdb` |
 
-### ファイル形式
-SQLite データベース（`state.vscdb`）。VS Code 系と同様の workspaceStorage 構造。
+### ソース1: テキストトランスクリプト
 
-### ファイル構造
+#### ファイル構造
 ```
-Cursor/User/workspaceStorage/
-├── {workspace-id}/
-│   ├── state.vscdb           # SQLite DB（チャット履歴含む）
-│   └── workspace.json        # ワークスペースパス（folder: file:///path/to/project）
+~/.cursor/
+├── projects/
+│   └── {encoded-project-path}/       # パス区切りをハイフンに変換（例: home-daisuke-ams-tools）
+│       └── agent-transcripts/
+│           └── {uuid}.txt            # エージェント対話トランスクリプト
 ```
 
-### 抽出方法
-1. `aiService.prompts` キーからプロンプト履歴を取得
-2. 形式: `[{"text": "ユーザーの入力", "commandType": 4}, ...]`
-3. `workspace.json` の `folder` からプロジェクト名を取得（file:// プレフィックスを除去）
-4. タイムスタンプは state.vscdb の更新日時を代用（プロンプト単位のタイムスタンプは非公開）
-
-```bash
-sqlite3 "<path>/state.vscdb" "SELECT value FROM ItemTable WHERE key = 'aiService.prompts';"
+#### ファイル形式
+テキスト形式。ユーザー入力は `<user_query>...</user_query>` タグで囲まれている。
 ```
+user:
+<user_query>
+ユーザーの入力テキスト
+</user_query>
+
+A:
+[Thinking] ...
+[Tool call] ...
+```
+
+#### 抽出方法
+1. `~/.cursor/projects/` 配下の各プロジェクトディレクトリを走査
+2. ディレクトリ名からプロジェクト名を取得（ハイフン区切りの末尾セグメント）
+3. `agent-transcripts/*.txt` ファイルを更新日時降順で最新20件取得
+4. 正規表現 `<user_query>...</user_query>` でユーザープロンプトを抽出
+5. タイムスタンプはファイルの更新日時を代用
+
+### ソース2: SQLite（旧形式）
+
+#### ファイル形式
+SQLite データベース（`state.vscdb`）。VS Code と同じ `ItemTable` 構造。
+
+#### データ構造
+
+**aiService.generations（タイムスタンプ付きプロンプト履歴、優先）**
+```json
+[
+  {"unixMs": 1752218544684, "generationUUID": "dd87ce61-...", "type": "composer", "textDescription": "ユーザーの入力テキスト"},
+  {"unixMs": 1752218600000, "generationUUID": "e8149b9e-...", "type": "cmdk", "textDescription": "別のプロンプト"}
+]
+```
+
+**type の種類**:
+- `composer` — Composer（エージェント/チャット）でのプロンプト
+- `cmdk` — Cmd+K（インライン編集）でのプロンプト
+- `chat` — チャットパネルでのプロンプト
+- `apply` — Apply操作（ユーザープロンプトではない → スキップ）
+- `bugbot` — Bug検出（ユーザープロンプトではない → スキップ）
+
+**aiService.prompts（フォールバック、タイムスタンプなし）**
+```json
+[{"text": "ユーザーの入力", "commandType": 4}, ...]
+```
+
+#### 抽出方法
+1. `aiService.generations` キーを優先的に使用（タイムスタンプ付き）
+2. `generationUUID` で重複排除
+3. `type` が `apply` / `bugbot` のエントリはスキップ
+4. `generations` が存在しない場合は `aiService.prompts` にフォールバック
 
 ### 注意事項
-- Cursor v0.43 以降では `composer.composerData` にも会話メタデータがあるが、プロンプト本文は `aiService.prompts` に格納
+- 新形式（テキストトランスクリプト）と旧形式（SQLite）の両方を探索し、重複排除する
+- テキストトランスクリプトにはプロンプト単位のタイムスタンプがないため、ファイルの更新日時を代用する
 - データベース形式は非公式のため、将来のバージョンで変更される可能性がある
 
 ---
@@ -431,7 +484,7 @@ SQLite データベース（`opencode.db` または `opencode-<channel>.db`）
 - Claude Code: `timestamp` フィールド（Unix epoch ミリ秒）で比較
 - Cline/Roo Code: `task_metadata.json` のタイムスタンプで比較
 - GitHub Copilot Chat: セッションデータ内のタイムスタンプで比較
-- Cursor: state.vscdb の更新日時で比較（プロンプト単位のタイムスタンプは非公開）
+- Cursor: aiService.generations の `unixMs` で比較（テキストトランスクリプトはファイル更新日時で比較）
 - OpenAI Codex: `timestamp` フィールド（ISO 8601）で比較
 - Windsurf/Antigravity: ファイルの更新日時で比較（正確なタイムスタンプが取れない場合）
 

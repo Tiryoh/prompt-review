@@ -18,13 +18,17 @@
 |--------|-----------|-------------|------|
 | Claude Code | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
 | GitHub Copilot Chat | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
+| Cursor | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
 | Cline | 検出 / 未検出 | N件 | - |
 | Roo Code | 検出 / 未検出 | N件 | - |
 | Windsurf | 検出 / 未検出 | N件 | - |
 | Antigravity | 検出 / 未検出 | N件 | - |
+| Gemini CLI | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
+| OpenAI Codex | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
 | OpenCode | 検出 / 未検出 | N件 | YYYY-MM-DD HH:MM 〜 YYYY-MM-DD HH:MM |
 
 <!-- データソースサマリーの記述ルール:
+  - **全ツールを必ず表示する**: sources 配列に含まれる全ツールをテーブルに含めること。0件のツールも省略せず「未検出 / 0件 / -」として表示する
   - 未検出のツールは期間を「-」とする
   - テーブルの後に補足注記を追加する:
     - データ量が少ない（20件未満）場合: より長期間での再分析を推奨する旨

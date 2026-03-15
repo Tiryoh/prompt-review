@@ -10,7 +10,6 @@ prompt-review スキル用データ収集スクリプト
     python collect.py --project yonshogen      # 特定プロジェクト
     python collect.py --project yonshogen --days 30
 """
-
 import argparse
 import json
 import os
@@ -347,67 +346,187 @@ def collect_copilot_chat(cutoff_ms: int | None, project_filter: str | None) -> d
 
 
 def collect_cursor(cutoff_ms: int | None, project_filter: str | None) -> dict:
-    """Cursor の state.vscdb から aiService.prompts を収集"""
-    result = {"tool": "Cursor", "status": "未検出", "messages": [], "period": ""}
+    """Cursor のプロンプト履歴を収集
 
+    2つのデータソースを探索する:
+    1. ~/.cursor/projects/*/agent-transcripts/*.txt（新形式: テキストトランスクリプト）
+    2. ~/.config/Cursor/User/workspaceStorage/*/state.vscdb（旧形式: SQLite）
+    """
+    result = {"tool": "Cursor", "status": "未検出", "messages": [], "period": ""}
+    all_prompts = []
+    seen_texts = set()
+
+    # --- ソース1: ~/.cursor/projects/*/agent-transcripts/*.txt ---
+    cursor_home = Path.home() / ".cursor"
+    projects_dir = cursor_home / "projects"
+    if projects_dir.exists():
+        for proj_dir in projects_dir.iterdir():
+            if not proj_dir.is_dir():
+                continue
+
+            # プロジェクト名: ディレクトリ名のハイフン区切りからパスの末尾を取得
+            # 例: "home-daisuke-ams-tools-ams-toolkit" → "ams-toolkit"
+            dir_name = proj_dir.name
+            parts = dir_name.split("-")
+            # 最後の意味のあるセグメントをプロジェクト名として使う
+            # "home-daisuke-catkin-ws-src" → "src" だと短すぎるので、最後2セグメントを使う
+            if len(parts) >= 2:
+                project_name = "-".join(parts[-2:]) if len(parts[-1]) <= 3 else parts[-1]
+            else:
+                project_name = dir_name
+
+            if project_filter and project_filter.lower() not in project_name.lower() and project_filter.lower() not in dir_name.lower():
+                continue
+
+            transcripts_dir = proj_dir / "agent-transcripts"
+            if not transcripts_dir.exists():
+                continue
+
+            # トランスクリプトファイルを更新日時降順で最新20件取得
+            transcript_files = sorted(
+                transcripts_dir.glob("*.txt"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:20]
+
+            for txt_file in transcript_files:
+                file_mtime_ms = int(txt_file.stat().st_mtime * 1000)
+                if cutoff_ms and file_mtime_ms < cutoff_ms:
+                    continue
+
+                try:
+                    content = txt_file.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+
+                # <user_query>...</user_query> ブロックを抽出
+                for match in re.finditer(r'<user_query>\s*(.*?)\s*</user_query>', content, re.DOTALL):
+                    text = sanitize_text(match.group(1).strip())
+                    if not text:
+                        continue
+
+                    # 重複排除（短いハッシュ）
+                    text_key = text[:100]
+                    if text_key in seen_texts:
+                        continue
+                    seen_texts.add(text_key)
+
+                    all_prompts.append({
+                        "text": text[:500],
+                        "timestamp": ts_to_iso(file_mtime_ms),
+                        "timestamp_ms": file_mtime_ms,
+                        "project": project_name,
+                    })
+
+    # --- ソース2: state.vscdb（旧形式: aiService.generations / aiService.prompts） ---
     appdata = get_appdata_path()
     workspace_storage = appdata / "Cursor" / "User" / "workspaceStorage"
-    if not workspace_storage.exists():
-        return result
+    if workspace_storage.exists():
+        seen_uuids = set()
+        for ws_dir in workspace_storage.iterdir():
+            if not ws_dir.is_dir():
+                continue
 
-    all_prompts = []
+            vscdb_path = ws_dir / "state.vscdb"
+            if not vscdb_path.exists():
+                continue
 
-    for vscdb_path in workspace_storage.glob("*/state.vscdb"):
-        # 接続前にカットオフチェックして I/O を削減
-        file_mtime_ms = int(vscdb_path.stat().st_mtime * 1000)
-        if cutoff_ms and file_mtime_ms < cutoff_ms:
-            continue
+            # workspace.json からプロジェクト名を取得
+            project_name = ws_dir.name[:12]
+            workspace_json = ws_dir / "workspace.json"
+            if workspace_json.exists():
+                try:
+                    ws_data = json.loads(workspace_json.read_text(encoding="utf-8"))
+                    folder = ws_data.get("folder", "")
+                    if folder:
+                        folder = folder.replace("file://", "")
+                        project_name = Path(folder).name
+                except (json.JSONDecodeError, OSError):
+                    pass
 
-        try:
-            with sqlite3.connect(str(vscdb_path)) as conn:
+            if project_filter and project_filter.lower() not in project_name.lower():
+                continue
+
+            try:
+                conn = sqlite3.connect(str(vscdb_path))
                 cur = conn.cursor()
 
-                # aiService.prompts にユーザープロンプト履歴がある
-                cur.execute("SELECT value FROM ItemTable WHERE key = 'aiService.prompts'")
+                # aiService.generations を優先（タイムスタンプ付き）
+                cur.execute(
+                    "SELECT value FROM ItemTable WHERE key = 'aiService.generations'"
+                )
                 row = cur.fetchone()
                 if row and row[0]:
                     try:
-                        entries = json.loads(row[0])
-                        if not isinstance(entries, list):
-                            continue
+                        data = json.loads(row[0])
+                        if isinstance(data, list):
+                            for item in data:
+                                if not isinstance(item, dict):
+                                    continue
+                                gen_uuid = item.get("generationUUID", "")
+                                if gen_uuid in seen_uuids:
+                                    continue
+                                seen_uuids.add(gen_uuid)
 
-                        # workspace.json からプロジェクトパスを取得
-                        workspace_dir = vscdb_path.parent
-                        workspace_json = workspace_dir / "workspace.json"
-                        project_name = workspace_dir.name[:12]
-                        if workspace_json.exists():
-                            try:
-                                ws_data = json.loads(workspace_json.read_text(encoding="utf-8"))
-                                folder = ws_data.get("folder", "")
-                                if folder.startswith("file://"):
-                                    folder = folder[7:]
-                                project_name = Path(folder).name if folder else project_name
-                            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                                pass
+                                gen_type = item.get("type", "")
+                                if gen_type in ("apply", "bugbot"):
+                                    continue
 
-                        if project_filter:
-                            if project_filter.lower() not in project_name.lower():
-                                continue
+                                text = sanitize_text(item.get("textDescription", "").strip())
+                                if not text:
+                                    continue
 
-                        for entry in entries:
-                            if isinstance(entry, dict):
-                                text = entry.get("text", "").strip()
-                                if text:
-                                    all_prompts.append({
-                                        "text": text[:500],
-                                        "timestamp": ts_to_iso(file_mtime_ms),
-                                        "timestamp_ms": file_mtime_ms,
-                                        "project": project_name,
-                                    })
+                                text_key = text[:100]
+                                if text_key in seen_texts:
+                                    continue
+                                seen_texts.add(text_key)
+
+                                ts_ms = item.get("unixMs", 0)
+                                if cutoff_ms and ts_ms and ts_ms < cutoff_ms:
+                                    continue
+
+                                all_prompts.append({
+                                    "text": text[:500],
+                                    "timestamp": ts_to_iso(ts_ms) if ts_ms else "unknown",
+                                    "timestamp_ms": ts_ms or 0,
+                                    "project": project_name,
+                                })
                     except (json.JSONDecodeError, AttributeError):
                         pass
-        except sqlite3.Error:
-            continue
+                else:
+                    # フォールバック: aiService.prompts（タイムスタンプなし）
+                    file_mtime_ms = int(vscdb_path.stat().st_mtime * 1000)
+                    if cutoff_ms and file_mtime_ms < cutoff_ms:
+                        conn.close()
+                        continue
+
+                    cur.execute("SELECT value FROM ItemTable WHERE key = 'aiService.prompts'")
+                    row = cur.fetchone()
+                    if row and row[0]:
+                        try:
+                            entries = json.loads(row[0])
+                            if isinstance(entries, list):
+                                for entry in entries:
+                                    if isinstance(entry, dict):
+                                        text = sanitize_text(entry.get("text", "").strip())
+                                        if not text:
+                                            continue
+                                        text_key = text[:100]
+                                        if text_key in seen_texts:
+                                            continue
+                                        seen_texts.add(text_key)
+                                        all_prompts.append({
+                                            "text": text[:500],
+                                            "timestamp": ts_to_iso(file_mtime_ms),
+                                            "timestamp_ms": file_mtime_ms,
+                                            "project": project_name,
+                                        })
+                        except (json.JSONDecodeError, AttributeError):
+                            pass
+
+                conn.close()
+            except sqlite3.Error:
+                continue
 
     if all_prompts:
         result["status"] = "検出"
